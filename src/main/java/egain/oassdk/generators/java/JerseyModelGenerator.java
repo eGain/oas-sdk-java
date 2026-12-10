@@ -1,6 +1,7 @@
 package egain.oassdk.generators.java;
 
 import egain.oassdk.Util;
+import egain.oassdk.generators.common.OpenApiOneOfDiscriminator;
 
 import java.io.IOException;
 import java.util.*;
@@ -236,12 +237,44 @@ class JerseyModelGenerator {
             schemaName = "SchemasAnswer";
         }
 
+        // oneOf + discriminator: the merge unions every branch's required list and keeps only the last branch's
+        // discriminator enum. Keep field-level @NotNull for properties every branch requires, accept all
+        // discriminator values, and enforce each branch's rules via @AssertTrue selected by the discriminator.
+        OpenApiOneOfDiscriminator.Info discriminatorInfo = isArrayType ? null : OpenApiOneOfDiscriminator.find(schema, spec);
+        if (discriminatorInfo != null) {
+            Set<String> requiredInEveryVariant = discriminatorInfo.requiredInEveryVariant();
+            Set<String> requiredBySomeVariant = new LinkedHashSet<>();
+            for (OpenApiOneOfDiscriminator.Variant variant : discriminatorInfo.variants()) {
+                requiredBySomeVariant.addAll(variant.required());
+            }
+            allRequired.removeIf(name -> requiredBySomeVariant.contains(name) && !requiredInEveryVariant.contains(name));
+            String discriminatorProperty = discriminatorInfo.propertyName();
+            Map<String, Object> discriminatorSchema = Util.asStringObjectMap(allProperties.get(discriminatorProperty));
+            if (discriminatorSchema != null && JerseySchemaUtils.getSchemaNameFromRef(discriminatorSchema) == null
+                    && !discriminatorSchema.containsKey("$ref")) {
+                Map<String, Object> widened = new LinkedHashMap<>(discriminatorSchema);
+                widened.putIfAbsent("type", "string");
+                widened.put("enum", discriminatorInfo.allValues());
+                allProperties.put(discriminatorProperty, widened);
+            }
+            // Primitive numerics cannot express "absent", which the per-branch presence checks rely on.
+            for (Map.Entry<String, Object> property : allProperties.entrySet()) {
+                Map<String, Object> propertySchema = Util.asStringObjectMap(property.getValue());
+                if (propertySchema != null && !allRequired.contains(property.getKey())
+                        && ("integer".equals(propertySchema.get("type")) || "number".equals(propertySchema.get("type")))) {
+                    Map<String, Object> boxed = new LinkedHashMap<>(propertySchema);
+                    boxed.put("nullable", true);
+                    property.setValue(boxed);
+                }
+            }
+        }
+
         // Simple two-branch oneOf: each branch requires exactly one distinct property — merge wrongly unionizes
         // required/readOnly; strip those for the pair and enforce XOR via @AssertTrue on the bean.
         Set<String> xorExclusiveJsonNames = Collections.emptySet();
         String[] oneOfXorPair = null;
         JerseySchemaOneOfXor.SimpleOneOfXorInfo oneOfXorInfo = null;
-        if (!isArrayType) {
+        if (!isArrayType && discriminatorInfo == null) {
             oneOfXorInfo = JerseySchemaOneOfXor.findSimpleOneOfXorInfo(
                     schema, spec, new IdentityHashMap<>(), 0);
             if (oneOfXorInfo != null) {
@@ -316,6 +349,9 @@ class JerseyModelGenerator {
         boolean includeJaxbBean = !isStandaloneMode();
         if (includeJaxbBean) {
             content.append("import com.egain.platform.common.JAXBBean;\n");
+        }
+        if (discriminatorInfo != null) {
+            content.append("import com.fasterxml.jackson.annotation.JsonIgnore;\n");
         }
         content.append("import com.fasterxml.jackson.annotation.JsonProperty;\n");
         content.append("import ").append(ctx.validationNs).append(".constraints.*;\n");
@@ -465,6 +501,10 @@ class JerseyModelGenerator {
             if (oneOfXorAssertBlock != null && fieldName.equals(injectXorAssertsAfterField)) {
                 content.append(oneOfXorAssertBlock);
             }
+        }
+
+        if (discriminatorInfo != null) {
+            appendDiscriminatorVariantAsserts(content, discriminatorInfo, schemaName, allProperties, allRequired, spec);
         }
 
         // Generate default constructor
@@ -739,6 +779,99 @@ class JerseyModelGenerator {
 
         JerseyGenerationContext.writeFile(outputDir + (ctx.modelsOnly?"/":"/src/main/java/") + packagePath.replace(".", "/") + (ctx.modelsOnly?"/"+JerseyNamingUtils.sanitizePackageName(schemaName)+"/":"/model/") + schemaName + ".java", content.toString());
         return schemaName;
+    }
+
+    /**
+     * Emit one {@code @AssertTrue} per {@code oneOf} branch of a discriminated schema. Each check applies only when
+     * the discriminator selects that branch: properties the branch requires (beyond those every branch requires,
+     * which already carry {@code @NotNull}) must be set, and on {@code additionalProperties: false} branches the
+     * properties that only other branches declare must be unset. Primitive fields cannot be tested for presence and
+     * are skipped.
+     */
+    private void appendDiscriminatorVariantAsserts(
+            StringBuilder content,
+            OpenApiOneOfDiscriminator.Info info,
+            String schemaName,
+            Map<String, Object> allProperties,
+            List<String> allRequired,
+            Map<String, Object> spec) {
+        String discriminatorJson = info.propertyName();
+        String discriminatorJava = JerseyNamingUtils.toModelFieldName(discriminatorJson);
+        String discriminatorType = typeUtils.getFieldTypeForModelProperty(schemaName, discriminatorJson,
+                Util.asStringObjectMap(allProperties.get(discriminatorJson)), false, spec);
+        String discriminatorExpr = "String".equals(discriminatorType)
+                ? "this." + discriminatorJava
+                : "Objects.toString(this." + discriminatorJava + ", null)";
+
+        Set<String> methodNames = new HashSet<>();
+        for (String jsonName : allProperties.keySet()) {
+            String cap = JerseyNamingUtils.getCapitalizedPropertyNameForAccessor(JerseyNamingUtils.toModelFieldName(jsonName));
+            methodNames.addAll(List.of("get" + cap, "is" + cap, "isSet" + cap, "set" + cap));
+        }
+        for (OpenApiOneOfDiscriminator.Variant variant : info.variants()) {
+            List<String> mustBeSet = new ArrayList<>();
+            List<String> mustBeUnset = new ArrayList<>();
+            List<String> checks = new ArrayList<>();
+            for (String jsonName : allProperties.keySet()) {
+                Map<String, Object> fieldSchema = Util.asStringObjectMap(allProperties.get(jsonName));
+                boolean requiredHere = variant.required().contains(jsonName) && !allRequired.contains(jsonName)
+                        && JerseySchemaUtils.isRequiredForBeanValidation(fieldSchema, spec, true);
+                boolean forbiddenHere = variant.closed() && !variant.propertyNames().contains(jsonName);
+                if (!requiredHere && !forbiddenHere) {
+                    continue;
+                }
+                String fieldType = typeUtils.getFieldTypeForModelProperty(schemaName, jsonName, fieldSchema, false, spec);
+                if (JerseyTypeUtils.isJavaPrimitiveType(fieldType)) {
+                    continue;
+                }
+                String field = "this." + JerseyNamingUtils.toModelFieldName(jsonName);
+                if (requiredHere) {
+                    mustBeSet.add(jsonName);
+                    checks.add(field + " != null");
+                } else {
+                    mustBeUnset.add(jsonName);
+                    checks.add(fieldType.startsWith("List<")
+                            ? "(" + field + " == null || " + field + ".isEmpty())"
+                            : field + " == null");
+                }
+            }
+            if (checks.isEmpty()) {
+                continue;
+            }
+
+            String baseName = "isValid" + JerseyNamingUtils.toJavaClassName(
+                    variant.schemaName() != null ? variant.schemaName() : discriminatorJson + "_" + variant.values().get(0));
+            String methodName = baseName;
+            for (int i = 2; !methodNames.add(methodName); i++) {
+                methodName = baseName + i;
+            }
+            methodNames.add(methodName);
+
+            StringBuilder message = new StringBuilder("When ").append(discriminatorJson).append(" is ")
+                    .append(String.join(" or ", variant.values()));
+            if (!mustBeSet.isEmpty()) {
+                message.append(", ").append(String.join(", ", mustBeSet)).append(" must be set");
+            }
+            if (!mustBeUnset.isEmpty()) {
+                message.append(mustBeSet.isEmpty() ? ", " : " and ")
+                        .append(String.join(", ", mustBeUnset)).append(" must not be set");
+            }
+
+            List<String> selects = new ArrayList<>();
+            for (String value : variant.values()) {
+                selects.add("\"" + JerseyNamingUtils.escapeJavaString(value) + "\".equals(" + discriminatorExpr + ")");
+            }
+
+            content.append("    @XmlTransient\n");
+            content.append("    @JsonIgnore\n");
+            content.append("    @AssertTrue(message = \"").append(JerseyNamingUtils.escapeJavaString(message.toString())).append("\")\n");
+            content.append("    public boolean ").append(methodName).append("() {\n");
+            content.append("        if (!(").append(String.join(" || ", selects)).append(")) {\n");
+            content.append("            return true;\n");
+            content.append("        }\n");
+            content.append("        return ").append(String.join("\n                && ", checks)).append(";\n");
+            content.append("    }\n\n");
+        }
     }
 
     /**

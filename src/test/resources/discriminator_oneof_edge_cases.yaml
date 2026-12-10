@@ -1,0 +1,89 @@
+openapi: '3.0.0'
+info:
+  title: Discriminator Edge Cases
+  version: '1.0.0'
+paths:
+  /pets:
+    post:
+      operationId: createPet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Pet'
+      responses:
+        '204':
+          description: Created
+  /shapes:
+    post:
+      operationId: createShape
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Shape'
+      responses:
+        '204':
+          description: Created
+components:
+  schemas:
+    # Two branches with one distinct required property each (simple XOR shape), a discriminator
+    # without enum, and a property whose accessor would collide with the Cat branch check.
+    Pet:
+      oneOf:
+        - $ref: '#/components/schemas/Cat'
+        - $ref: '#/components/schemas/Dog'
+      discriminator:
+        propertyName: kind
+        mapping:
+          CAT: '#/components/schemas/Cat'
+          DOG: '#/components/schemas/Dog'
+    Cat:
+      type: object
+      required: [meow]
+      properties:
+        kind:
+          type: string
+        meow:
+          type: string
+        validCat:
+          type: boolean
+    Dog:
+      type: object
+      required: [bark]
+      properties:
+        kind:
+          type: string
+        bark:
+          type: string
+
+    # Implicit discriminator values (branch enum) and a branch-required readOnly property.
+    Shape:
+      oneOf:
+        - $ref: '#/components/schemas/Circle'
+        - $ref: '#/components/schemas/Square'
+      discriminator:
+        propertyName: shapeType
+    Circle:
+      type: object
+      required: [shapeType, radius, id]
+      properties:
+        shapeType:
+          type: string
+          enum: [circle]
+        radius:
+          type: number
+        id:
+          type: string
+          readOnly: true
+    Square:
+      type: object
+      required: [shapeType, side]
+      properties:
+        shapeType:
+          type: string
+          enum: [square]
+        side:
+          type: integer
