@@ -1,0 +1,232 @@
+openapi: '3.0.0'
+info:
+  title: KB Event Schema
+  version: '4.0.0'
+paths:
+  /kbevents:
+    post:
+      operationId: createKBEvent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateKBEvent'
+      responses:
+        '204':
+          description: Created
+components:
+  schemas:
+    CreateKBEvent:
+      title: CreateKBEvent
+      description: The value of `eventType` decides which attributes are allowed and required.
+      oneOf:
+        - $ref: '#/components/schemas/GenerativeAnswerEvent'
+        - $ref: '#/components/schemas/CertifiedAnswerEvent'
+        - $ref: '#/components/schemas/NoAnswerEvent'
+        - $ref: '#/components/schemas/AnswerRatingEvent'
+        - $ref: '#/components/schemas/AnswerFeedbackEvent'
+      discriminator:
+        propertyName: eventType
+        mapping:
+          GENERATIVE_ANSWER: '#/components/schemas/GenerativeAnswerEvent'
+          CERTIFIED_ANSWER: '#/components/schemas/CertifiedAnswerEvent'
+          NO_ANSWER: '#/components/schemas/NoAnswerEvent'
+          ANSWER_RATING: '#/components/schemas/AnswerRatingEvent'
+          ANSWER_FEEDBACK: '#/components/schemas/AnswerFeedbackEvent'
+
+    GenerativeAnswerEvent:
+      type: object
+      additionalProperties: false
+      required: [eventType, language, answerSid, apiVersion, query, answerScore, generationUsage]
+      properties:
+        eventType:
+          type: string
+          enum: [GENERATIVE_ANSWER]
+        occurredAt:
+          $ref: '#/components/schemas/OccurredAt'
+        language:
+          $ref: '#/components/schemas/KBEventLanguage'
+        answerSid:
+          $ref: '#/components/schemas/AnswerSid'
+        apiVersion:
+          $ref: '#/components/schemas/ApiVersion'
+        query:
+          $ref: '#/components/schemas/Query'
+        answerScore:
+          $ref: '#/components/schemas/AnswerScore'
+        articleReferences:
+          $ref: '#/components/schemas/ArticleReferences'
+        topicIds:
+          $ref: '#/components/schemas/TopicIds'
+        generationUsage:
+          $ref: '#/components/schemas/GenerationUsage'
+
+    CertifiedAnswerEvent:
+      type: object
+      additionalProperties: false
+      required: [eventType, language, answerSid, apiVersion, query, answerScore]
+      properties:
+        eventType:
+          type: string
+          enum: [CERTIFIED_ANSWER]
+        occurredAt:
+          $ref: '#/components/schemas/OccurredAt'
+        language:
+          $ref: '#/components/schemas/KBEventLanguage'
+        answerSid:
+          $ref: '#/components/schemas/AnswerSid'
+        apiVersion:
+          $ref: '#/components/schemas/ApiVersion'
+        query:
+          $ref: '#/components/schemas/Query'
+        answerScore:
+          $ref: '#/components/schemas/AnswerScore'
+        articleReferences:
+          $ref: '#/components/schemas/ArticleReferences'
+        topicIds:
+          $ref: '#/components/schemas/TopicIds'
+
+    NoAnswerEvent:
+      type: object
+      additionalProperties: false
+      required: [eventType, language, answerSid, apiVersion, query, noAnswerReason]
+      properties:
+        eventType:
+          type: string
+          enum: [NO_ANSWER]
+        occurredAt:
+          $ref: '#/components/schemas/OccurredAt'
+        language:
+          $ref: '#/components/schemas/KBEventLanguage'
+        answerSid:
+          $ref: '#/components/schemas/AnswerSid'
+        apiVersion:
+          $ref: '#/components/schemas/ApiVersion'
+        query:
+          $ref: '#/components/schemas/Query'
+        noAnswerReason:
+          type: string
+          enum: [NO_MATCH, SHORT_QUERY]
+        topicIds:
+          $ref: '#/components/schemas/TopicIds'
+
+    AnswerRatingEvent:
+      type: object
+      additionalProperties: false
+      required: [eventType, language, answerSid, rating]
+      properties:
+        eventType:
+          type: string
+          enum: [ANSWER_RATING]
+        occurredAt:
+          $ref: '#/components/schemas/OccurredAt'
+        language:
+          $ref: '#/components/schemas/KBEventLanguage'
+        answerSid:
+          $ref: '#/components/schemas/AnswerSid'
+        apiVersion:
+          $ref: '#/components/schemas/ApiVersion'
+        rating:
+          type: integer
+          format: int32
+          enum: [0, 1]
+
+    AnswerFeedbackEvent:
+      type: object
+      additionalProperties: false
+      required: [eventType, language, answerSid]
+      properties:
+        eventType:
+          type: string
+          enum: [ANSWER_FEEDBACK]
+        occurredAt:
+          $ref: '#/components/schemas/OccurredAt'
+        language:
+          $ref: '#/components/schemas/KBEventLanguage'
+        answerSid:
+          $ref: '#/components/schemas/AnswerSid'
+        apiVersion:
+          $ref: '#/components/schemas/ApiVersion'
+
+    OccurredAt:
+      type: string
+      format: date-time
+
+    KBEventLanguage:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          minLength: 2
+          maxLength: 5
+
+    AnswerSid:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '^[A-Za-z0-9._:-]+$'
+
+    ApiVersion:
+      type: string
+      minLength: 1
+      maxLength: 20
+      pattern: '^[A-Za-z0-9._-]+$'
+
+    Query:
+      type: string
+      minLength: 1
+      maxLength: 1024
+
+    AnswerScore:
+      type: number
+      format: double
+      minimum: 0
+      maximum: 1
+
+    ArticleReferences:
+      type: array
+      maxItems: 20
+      uniqueItems: true
+      items:
+        type: integer
+        format: int64
+        minimum: 1
+
+    TopicIds:
+      type: array
+      maxItems: 20
+      uniqueItems: true
+      items:
+        type: integer
+        format: int64
+        minimum: 1
+
+    GenerationUsage:
+      type: object
+      additionalProperties: false
+      required: [inputTokens, outputTokens, model]
+      properties:
+        inputTokens:
+          type: integer
+          format: int32
+          minimum: 0
+        outputTokens:
+          type: integer
+          format: int32
+          minimum: 0
+        model:
+          type: object
+          additionalProperties: false
+          required: [name, provider]
+          properties:
+            name:
+              type: string
+              minLength: 1
+              maxLength: 100
+            provider:
+              type: string
+              minLength: 1
+              maxLength: 50
